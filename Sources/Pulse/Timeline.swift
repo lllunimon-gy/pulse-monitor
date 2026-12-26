@@ -88,9 +88,9 @@ public struct EventEvidence: Codable {
 
     func addingRecovery(_ other: EventEvidence?) -> EventEvidence {
         guard let other = other else { return self }
-        var mergedSpans = Dictionary(uniqueKeysWithValues: spans.map { ($0.id, $0) })
+        var mergedSpans = Dictionary(spans.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         for span in other.spans { mergedSpans[span.id] = span }
-        var mergedResources = Dictionary(uniqueKeysWithValues: resources.map { ($0.uptime, $0) })
+        var mergedResources = Dictionary(resources.map { ($0.uptime, $0) }, uniquingKeysWith: { _, new in new })
         for sample in other.resources { mergedResources[sample.uptime] = sample }
         return EventEvidence(source: source, context: context,
                              spans: Array(mergedSpans.values.sorted { $0.start < $1.start }.suffix(256)),

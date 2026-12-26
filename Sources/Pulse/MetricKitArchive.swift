@@ -57,18 +57,15 @@ public final class MetricKitArchive {
                                    topLevelKeys: Array(object.keys.sorted().prefix(64)),
                                    diagnosticCounts: counts, rawJSON: data)
         lock.lock(); defer { lock.unlock() }
-        var records = try read()
+        let records = try read()
         guard !records.contains(where: { $0.id == hash }) else { return false }
         let encoder = JSONEncoder()
-        guard try encoder.encode([record]).count <= maxBytes else { throw ArchiveError.recordTooLarge }
-        records.append(record)
-        records = Array(records.suffix(limit))
-        var encoded = try encoder.encode(records)
-        while encoded.count > maxBytes {
-            records.removeFirst()
-            encoded = try encoder.encode(records)
+        var output = JSONArraySuffix(maxBytes: maxBytes)
+        guard try output.prepend(encoder.encode(record)) else { throw ArchiveError.recordTooLarge }
+        for old in records.reversed() {
+            guard output.count < limit, try output.prepend(encoder.encode(old)) else { break }
         }
-        try atomicWrite(encoded, to: url)
+        try atomicWrite(output.data(), to: url)
         return true
     }
 }

@@ -35,7 +35,12 @@ jobs:
         timeout-minutes: 12
         run: |
           mkdir -p artifacts
+          APP="DerivedData/Build/Products/Debug-iphonesimulator/PulseExample.app"
+          plutil -lint "$APP/PrivacyInfo.xcprivacy" "$APP"/*.bundle/PrivacyInfo.xcprivacy
+          plutil -convert xml1 -o - "$APP/PrivacyInfo.xcprivacy" | grep -q '35F9.1'
+          find "$APP" -path '*.bundle/PrivacyInfo.xcprivacy' -exec plutil -convert xml1 -o - {} \; | grep -q '35F9.1'
           SIMULATOR_ID=$(xcrun simctl list devices available -j | python3 -c 'import sys,json; data=json.load(sys.stdin); print(next(d["udid"] for group in data["devices"].values() for d in group if d["name"].startswith("iPhone")))')
+          echo "PULSE_SIM_ID=$SIMULATOR_ID" >> "$GITHUB_ENV"
           xcrun simctl boot "$SIMULATOR_ID"
           xcrun simctl bootstatus "$SIMULATOR_ID" -b
           xcrun simctl status_bar "$SIMULATOR_ID" override --time 9:41 --batteryState charged --batteryLevel 100
@@ -50,13 +55,21 @@ jobs:
           python3 Tools/check_simulator_event.py "$APP_DATA/Library/Application Support/PulseExample/events.json" || RESULT=$?
           sleep 2
           xcrun simctl io "$SIMULATOR_ID" screenshot artifacts/pulse-events.png
-          if [ -f "$APP_DATA/Library/Application Support/PulseExample/events.json" ]; then
-            cp "$APP_DATA/Library/Application Support/PulseExample/events.json" artifacts/events.json
-          fi
           if [ -f "$APP_DATA/Library/Application Support/PulseExample/smoke-status.json" ]; then
             cp "$APP_DATA/Library/Application Support/PulseExample/smoke-status.json" artifacts/smoke-status.json
           fi
           exit "$RESULT"
+      - name: Reopen and independently check the previous session summary
+        run: |
+          SIMULATOR_ID="$PULSE_SIM_ID"
+          xcrun simctl terminate "$SIMULATOR_ID" dev.gy.pulse.example
+          SIMCTL_CHILD_PULSE_SMOKE=reopen xcrun simctl launch "$SIMULATOR_ID" dev.gy.pulse.example
+          APP_DATA=$(xcrun simctl get_app_container "$SIMULATOR_ID" dev.gy.pulse.example data)
+          ROOT="$APP_DATA/Library/Application Support/PulseExample"
+          python3 Tools/check_summary.py "$ROOT"
+          sleep 2
+          xcrun simctl io "$SIMULATOR_ID" screenshot artifacts/pulse-reopened.png
+          cp "$ROOT/smoke-summary.json" artifacts/summary.json
       - name: Upload simulator evidence
         if: always()
         uses: actions/upload-artifact@v4

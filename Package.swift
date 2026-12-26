@@ -8,7 +8,8 @@ let package = Package(
     targets: [
 
         .target(name: "PulseObjC", publicHeadersPath: "include"),
-        .target(name: "Pulse", dependencies: ["PulseObjC"]),
+        .target(name: "Pulse", dependencies: ["PulseObjC"],
+                resources: [.copy("PrivacyInfo.xcprivacy")]),
 
         .testTarget(name: "PulseTests", dependencies: ["Pulse"])
     ]

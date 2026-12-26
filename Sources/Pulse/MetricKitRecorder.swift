@@ -24,6 +24,17 @@ public final class MetricKitRecorder: NSObject, MXMetricManagerSubscriber {
         super.init()
     }
 
+    /// Both callbacks run on the recorder's serial utility queue.
+    public init(archive: MetricKitArchive, onStored: @escaping () -> Void,
+                onError: @escaping (Error) -> Void) {
+        self.receive = { data, kind in
+            do {
+                if try archive.append(data, kind: kind) { onStored() }
+            } catch { onError(error) }
+        }
+        super.init()
+    }
+
     public var droppedPayloads: Int {
         lock.lock(); defer { lock.unlock() }
         return dropped

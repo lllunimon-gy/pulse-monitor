@@ -36,35 +36,83 @@ public final class EventArchive {
     public func append(contentsOf updates: [HangEvent], now: Date = Date()) throws {
         guard !updates.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
-        var events = try read()
+
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        for event in updates {
-            guard try encoder.encode([event]).count <= maxBytes else { throw ArchiveError.recordTooLarge }
-            if let index = events.firstIndex(where: { $0.id == event.id }) {
-                events[index] = event
+        var positions: [UUID: Int] = [:]
+        var events: [HangEvent] = []
+        var encoded: [Int: Data] = [:]
+        for event in try read() {
+            if let i = positions[event.id] {
+                if events[i].accepts(event) { events[i] = event }
             } else {
+                positions[event.id] = events.count
                 events.append(event)
             }
         }
-        events.removeAll {
-            guard let date = $0.evidence?.context.capturedAt else { return false }
-            return now.timeIntervalSince(date) > maxAge
+        for event in updates {
+            let row = try encoder.encode(event)
+            guard maxBytes >= 2, row.count <= maxBytes - 2 else { throw ArchiveError.recordTooLarge }
+            if let i = positions[event.id] {
+                if events[i].accepts(event) {
+                    events[i] = event
+                    encoded[i] = row
+                }
+            } else {
+                let i = events.count
+                positions[event.id] = i
+                events.append(event)
+                encoded[i] = row
+            }
         }
-        events = Array(events.suffix(limit))
-        var data = try encoder.encode(events)
-        while data.count > maxBytes && !events.isEmpty {
-            events.removeFirst()
-            data = try encoder.encode(events)
+        var output = JSONArraySuffix(maxBytes: maxBytes)
+        for i in events.indices.reversed() {
+            if let date = events[i].evidence?.context.capturedAt, now.timeIntervalSince(date) > maxAge { continue }
+            let bytes = try encoded[i] ?? encoder.encode(events[i])
+            guard output.prepend(bytes), output.count < limit else { break }
         }
-        try atomicWrite(data, to: url)
+        try atomicWrite(output.data(), to: url)
+    }
+}
+
+/// JSON arrays cost two brackets plus one comma per additional row. Store the longest fitting suffix.
+struct JSONArraySuffix {
+    private let maxBytes: Int
+    private var size = 2
+    private var rows: [Data] = []
+    var count: Int { rows.count }
+
+    init(maxBytes: Int) { self.maxBytes = maxBytes }
+
+    mutating func prepend(_ data: Data) -> Bool {
+        let comma = rows.isEmpty ? 0 : 1
+        guard data.count <= maxBytes - size - comma else { return false }
+        rows.append(data)
+        size += data.count + comma
+        return true
+    }
+
+    func data() -> Data {
+        var result = Data(capacity: size)
+        result.append(0x5B)
+        for (i, row) in rows.reversed().enumerated() {
+            if i != 0 { result.append(0x2C) }
+            result.append(row)
+        }
+        result.append(0x5D)
+        return result
     }
 }
 
 func boundedRead(_ url: URL, maxBytes: Int) throws -> Data {
     let handle = try FileHandle(forReadingFrom: url)
     defer { try? handle.close() }
-    let data = try handle.read(upToCount: maxBytes + 1) ?? Data()
+    var data = Data()
+    while data.count <= maxBytes {
+        let requested = min(65_536, maxBytes - data.count) + 1
+        guard let chunk = try handle.read(upToCount: requested), !chunk.isEmpty else { break }
+        data.append(chunk)
+    }
     guard data.count <= maxBytes else { throw ArchiveError.fileTooLarge }
     return data
 }
@@ -78,11 +126,17 @@ func atomicWrite(_ data: Data, to url: URL) throws {
     #endif
 }
 
-/// Bounded coalescing buffer for batch persistence. The caller schedules flushes off the main thread.
+/// Records stay available while a snapshot is written. Concurrent changes keep a new revision.
 public final class EventBatch {
+    private struct Pending {
+        let version: UUID
+        let event: HangEvent
+    }
     private let lock = NSLock()
+    private let writer = NSLock()
     private let capacity: Int
-    private var events: [HangEvent] = []
+    private var pending: [UUID: Pending] = [:]
+    private var order: [UUID] = []
     private var dropped = 0
 
     public init(capacity: Int = 100) {
@@ -91,24 +145,44 @@ public final class EventBatch {
     }
 
     public func record(_ event: HangEvent) {
-        lock.lock(); defer { lock.unlock() }
-        if let index = events.firstIndex(where: { $0.id == event.id }) {
-            events[index] = event
+        lock.lock()
+        defer { lock.unlock() }
+        if let current = pending[event.id] {
+            guard current.event.accepts(event) else { return }
         } else {
-            if events.count == capacity { events.removeFirst(); dropped += 1 }
-            events.append(event)
+            if order.count == capacity {
+                pending.removeValue(forKey: order.removeFirst())
+                dropped += 1
+            }
+            order.append(event.id)
         }
+        pending[event.id] = Pending(version: UUID(), event: event)
     }
 
+    /// Counts evictions from the pending buffer. A concurrently flushing copy may still persist.
     public var droppedEvents: Int {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        defer { lock.unlock() }
         return dropped
     }
 
-    /// Serializes with record. On failure all buffered evidence remains available for retry.
     public func flush(to archive: EventArchive) throws {
-        lock.lock(); defer { lock.unlock() }
-        try archive.append(contentsOf: events)
-        events.removeAll(keepingCapacity: true)
+        try flush { try archive.append(contentsOf: $0) }
+    }
+
+    func flush(write: ([HangEvent]) throws -> Void) throws {
+        writer.lock()
+        defer { writer.unlock() }
+        lock.lock()
+        let batch = order.compactMap { pending[$0] }
+        lock.unlock()
+        guard !batch.isEmpty else { return }
+        try write(batch.map(\.event))
+        lock.lock()
+        for row in batch where pending[row.event.id]?.version == row.version {
+            pending.removeValue(forKey: row.event.id)
+        }
+        order.removeAll { pending[$0] == nil }
+        lock.unlock()
     }
 }

@@ -40,7 +40,7 @@ final class EventDelivery {
             }
             if let slot = slots[event.id] {
                 if slot.latest != nil { coalesced += 1 }
-                slots[event.id] = Slot(latest: event)
+                if slot.latest?.accepts(event) != false { slots[event.id] = Slot(latest: event) }
             } else if slots.count < capacity {
                 slots[event.id] = Slot(latest: event)
                 order.append(event.id)

@@ -38,6 +38,15 @@ final class DemoModel: ObservableObject {
     @Published var retainedCount = 0
     @Published var shareURL: URL?
     @Published var exporting = false
+    @Published var currentSessionOnly = false
+    @Published var phase: HangPhase?
+    @Published var minimumMS = 0
+
+    var filter: EventQuery {
+        EventQuery(sessionID: currentSessionOnly ? evidence.sessionID : nil, phase: phase,
+                   minimumDuration: Double(minimumMS) / 1000)
+    }
+    var visibleEvents: [HangEvent] { filter.matching(events) }
 
     let evidence: EvidenceRecorder
     private let crumbs = BreadcrumbBuffer()
@@ -76,29 +85,29 @@ final class DemoModel: ObservableObject {
             batch.record(event)
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                if let index = self.events.firstIndex(where: { $0.id == event.id }) {
-                    self.events[index] = event
-                } else {
-                    self.events.insert(event, at: 0)
-                    self.events = Array(self.events.prefix(100))
-                }
+                let records = HangEvent.coalesced(Array(self.events.reversed()) + [event])
+                self.events = Array(records.suffix(100).reversed())
             }
         }
-        metricKit = MetricKitRecorder(archive: systemArchive) { [weak self] error in
-            DispatchQueue.main.async { self?.status = "系统诊断存储失败：\(error.localizedDescription)" }
-        }
+        metricKit = MetricKitRecorder(archive: systemArchive, onStored: { [weak self] in
+            self?.readSystemCount()
+        }, onError: { [weak self] error in
+            DispatchQueue.main.async { self?.status = "系统诊断存储失败，\(error.localizedDescription)" }
+        })
+        readSystemCount()
         io.async { [weak self] in
             guard let self = self else { return }
             do {
                 self.session = try SessionRecorder(url: self.root.appendingPathComponent("session.json"), id: sessionID)
                 let text = self.session?.previous == nil ? "首次会话" :
-                    "上次：\(self.session?.previous?.state.rawValue ?? "unknown")；退出原因 unknown"
-                let old = Array(try self.archive.load().reversed())
+                    "上次会话 \(self.session?.previous?.state.rawValue ?? "unknown")，退出原因未知"
+                let old = try self.archive.load()
+                try self.verifyPreviousExperiment(old)
                 DispatchQueue.main.async {
                     self.sessionText = text
                     // A fresh process uptime cannot order previous-session records against this session.
-                    let liveIDs = Set(self.events.map(\.id))
-                    self.events = Array((self.events + old.filter { !liveIDs.contains($0.id) }).prefix(100))
+                    let combined = HangEvent.coalesced(old + Array(self.events.reversed()))
+                    self.events = Array(combined.suffix(100).reversed())
                 }
             } catch {
                 DispatchQueue.main.async { self.status = "读取失败，保留原档案：\(error.localizedDescription)" }
@@ -196,6 +205,16 @@ final class DemoModel: ObservableObject {
         }
     }
 
+    private func readSystemCount() {
+        io.async { [weak self] in
+            guard let self = self else { return }
+            do {
+                let count = try self.systemArchive.load().count
+                DispatchQueue.main.async { self.systemPayloadCount = count }
+            } catch { DispatchQueue.main.async { self.status = "系统档案读取失败：\(error.localizedDescription)" } }
+        }
+    }
+
     private func refresh() {
         let memory = evidence.resources.memorySummary()
         let growth = memory.growthBytes.map { String(format: "%+.1f MiB", Double($0) / 1_048_576) } ?? "—"
@@ -208,13 +227,6 @@ final class DemoModel: ObservableObject {
             (summary.p95Interval.map { String(format: "%.1f ms", $0 * 1000) } ?? "—")
         if let stats = monitor?.deliveryStatistics {
             lossText = "保留 \(stats.retainedEvents) · 丢弃 \(stats.droppedEvents) · 合并 \(stats.coalescedUpdates)"
-        }
-        io.async { [weak self] in
-            guard let self = self else { return }
-            do {
-                let count = try self.systemArchive.load().count
-                DispatchQueue.main.async { self.systemPayloadCount = count }
-            } catch { DispatchQueue.main.async { self.status = "系统档案读取失败：\(error.localizedDescription)" } }
         }
         for observation in lifetime.check() {
             status = "\(observation.label)：\(observation.stillAlive ? "仍存活，检查持有关系" : "已释放")"
@@ -386,34 +398,46 @@ final class DemoModel: ObservableObject {
         }
     }
 
-    func export() {
+    func exportSummary() {
         guard !exporting else { return }
         exporting = true
-        let spans = evidence.spans.snapshot(), resources = evidence.resources.snapshot()
-        let frameSamples = frames.snapshot(), summary = frames.summary()
-        let delivery = monitor?.deliveryStatistics
-        let lost = monitor?.droppedProbeIntervals ?? 0
-        let droppedSystem = metricKit?.droppedPayloads ?? 0
-        let droppedSpans = evidence.spans.droppedSpans
+        let snapshot = EventSummary(events: events, query: filter)
         io.async {
             do {
-                try self.batch.flush(to: self.archive)
-                let bundle = DiagnosticBundle(events: try self.archive.load(), spans: spans, resources: resources,
-                    frames: frameSamples, frameSummary: summary, session: self.session?.current,
-                    previousSession: self.session?.previous, systemPayloads: try self.systemArchive.load(),
-                    delivery: delivery, droppedProbeIntervals: lost,
-                    droppedBatchEvents: self.batch.droppedEvents,
-                    droppedSystemPayloads: droppedSystem, droppedSpans: droppedSpans)
-                let file = self.root.appendingPathComponent("Pulse-diagnostics.json")
-                try bundle.write(to: file)
-                DispatchQueue.main.async { self.shareURL = file; self.exporting = false }
+                let file = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("Pulse-summary-\(UUID().uuidString).json")
+                try snapshot.write(to: file)
+                DispatchQueue.main.async {
+                    self.shareURL = file
+                    self.exporting = false
+                }
             } catch {
                 DispatchQueue.main.async {
-                    self.status = "导出失败：\(error.localizedDescription)"
+                    self.status = "导出失败，\(error.localizedDescription)"
                     self.exporting = false
                 }
             }
         }
+    }
+
+    func endShare() {
+        guard let file = shareURL else { return }
+        shareURL = nil
+        io.async { try? FileManager.default.removeItem(at: file) }
+    }
+
+    private func verifyPreviousExperiment(_ events: [HangEvent]) throws {
+        #if targetEnvironment(simulator)
+        guard ProcessInfo.processInfo.environment["PULSE_SMOKE"] == "reopen",
+              let previous = session?.previous?.id, previous != evidence.sessionID else { return }
+        let query = EventQuery(sessionID: previous, phase: .recovered, minimumDuration: 0.25)
+        let selected = query.matching(events)
+        guard selected.contains(where: { event in
+            event.measuredDuration != nil && event.breadcrumbs.contains { $0.message == "main-sleep" }
+        }) else { return }
+        let summary = EventSummary(events: events, query: query)
+        try summary.write(to: root.appendingPathComponent("smoke-summary.json"))
+        #endif
     }
 
     deinit {
@@ -446,12 +470,14 @@ struct ContentView: View {
         TabView(selection: $tab) {
             NavigationView { lab.navigationTitle("Pulse 实验室") }
                 .tabItem { Label("实验", systemImage: "waveform.path.ecg") }.tag(0)
-            NavigationView { timeline.navigationTitle("事件时间线") }
+            NavigationView { EventTimeline(model: model).navigationTitle("事件时间线") }
                 .tabItem { Label("事件", systemImage: "clock") }.tag(1)
             NavigationView { health.navigationTitle("资源与证据") }
                 .tabItem { Label("资源", systemImage: "chart.xyaxis.line") }.tag(2)
         }
+        .navigationViewStyle(.stack)
         .onAppear {
+            if ProcessInfo.processInfo.environment["PULSE_SMOKE"] == "reopen" { tab = 1 }
             model.firstAppearance()
             beginSmokeIfReady()
         }
@@ -467,7 +493,7 @@ struct ContentView: View {
             beginSmokeIfReady()
         }
         .onChange(of: model.shareURL) { showingShare = $0 != nil }
-        .sheet(isPresented: $showingShare, onDismiss: { model.shareURL = nil }) {
+        .sheet(isPresented: $showingShare, onDismiss: model.endShare) {
             if let url = model.shareURL { ShareSheet(url: url) }
         }
     }
@@ -498,7 +524,7 @@ struct ContentView: View {
                 Toggle("使用优化版本", isOn: $model.optimized)
                     .disabled(model.experimenting)
             } footer: {
-                Text("实验会有意制造短暂卡顿。每次只运行一个实验；事件界面在主线程恢复后刷新。")
+                Text("实验会有意制造短暂卡顿。每次只运行一个实验，事件界面在主线程恢复后刷新。")
             }
             Section("计算、等待与调度") {
                 Button("CPU 计算 600 ms", action: model.compute)
@@ -524,27 +550,6 @@ struct ContentView: View {
         }
     }
 
-    private var timeline: some View {
-        List {
-            if model.events.isEmpty {
-                Text("还没有卡顿事件。先运行主线程等待或计算实验。").foregroundColor(.secondary)
-            }
-            ForEach(model.events) { event in
-                NavigationLink(destination: EventDetail(event: event)) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text(String(format: "%.0f ms", event.duration * 1000)).font(.headline.monospacedDigit())
-                            Spacer()
-                            Text(event.phase.rawValue).font(.caption)
-                        }
-                        Text(event.evidence?.context.page ?? "旧版事件").font(.subheadline)
-                        Text(event.id.uuidString.prefix(8)).font(.caption.monospaced()).foregroundColor(.secondary)
-                    }
-                }
-            }
-        }
-    }
-
     private var health: some View {
         List {
             Section("资源窗口") {
@@ -561,13 +566,13 @@ struct ContentView: View {
                 Text(model.lossText)
                 Text(model.sessionText)
                 Text("系统诊断档案：\(model.systemPayloadCount)")
-                Text("MetricKit 由系统异步交付；没有载荷不代表没有问题。").font(.caption).foregroundColor(.secondary)
+                Text("MetricKit 由系统异步交付，没有载荷不代表没有问题。").font(.caption).foregroundColor(.secondary)
             }
             Section {
-                Button(model.exporting ? "正在导出…" : "导出诊断包", action: model.export)
+                Button(model.exporting ? "正在生成…" : "分享筛选后的摘要", action: model.exportSummary)
                     .disabled(model.exporting)
             } footer: {
-                Text("导出包含事件标签、设备环境和系统原始诊断。示例不自动上传数据。启动 Span 只测初始化至首次出现，不等于系统启动耗时。")
+                Text("沿用事件页的筛选条件。摘要只包含计数和时长，详细现场与系统载荷留在本机。")
             }
         }
     }
@@ -600,7 +605,7 @@ private struct ListExperiment: View {
     }
 }
 
-private struct EventDetail: View {
+struct EventDetail: View {
     let event: HangEvent
     var body: some View {
         List {

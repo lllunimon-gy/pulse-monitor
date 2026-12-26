@@ -10,3 +10,4 @@ xcuserdata/
 *.xcresult/
 __pycache__/
 artifacts/
+/artifacts/
