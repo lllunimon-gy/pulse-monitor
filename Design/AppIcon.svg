@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
+  <title>Pulse · gy</title>
+  <defs>
+    <linearGradient id="base" x1="0.12" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#eb755a"/>
+      <stop offset="1" stop-color="#942148"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" fill="url(#base)"/>
+  <g stroke-linecap="round" fill="none" stroke-width="7"><path d="M29 39 Q40 24 58 23 Q82 19 98 42" stroke="#ffcfaf"/><path d="M30 87 Q45 108 70 105 Q89 102 98 89" stroke="#ffa280"/></g>
+  <path d="M17 67 H39 L48 49 L58 88 L72 37 L82 73 L88 62 H109" fill="none" stroke="#fffaf3" stroke-linecap="round" stroke-linejoin="round" stroke-width="7"/>
+  <circle cx="108" cy="62" r="6.4" fill="#ffdf82"/>
+</svg>

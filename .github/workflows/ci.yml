@@ -1,6 +1,7 @@
 name: CI
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -10,19 +11,47 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
-    runs-on: macos-latest
-    timeout-minutes: 20
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain
         run: |
           swift --version
           xcodebuild -version
       - name: Unit and boundary tests
         run: swift test --enable-code-coverage
+      - name: Compile README examples as external package clients
+        run: python3 Tools/check_readme.py
+      - name: Regression tooling tests
+        run: python3 -m unittest discover -s Tools -p 'test_*.py' -v
       - name: Build runnable example for iOS Simulator
         run: >-
           xcodebuild -project Examples/PulseExample.xcodeproj
-          -scheme PulseExample -sdk iphonesimulator
+          -scheme PulseExample -configuration Debug -sdk iphonesimulator
           -destination 'generic/platform=iOS Simulator'
           -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build
+      - name: Launch, collect a real stall and verify the previous session on reopen
+        timeout-minutes: 16
+        run: python3 Tools/simulator_smoke.py
+      - name: Upload simulator evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: simulator-evidence
+          path: artifacts/
+          if-no-files-found: ignore
+  latest-sdk:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Latest SDK compatibility
+        run: |
+          xcodebuild -version
+          swift build
+          xcodebuild -project Examples/PulseExample.xcodeproj -scheme PulseExample \
+            -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build
