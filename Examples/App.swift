@@ -154,6 +154,9 @@ final class DemoModel: ObservableObject {
     }
 
     func recordSmokeState(_ phase: String) {
+        #if targetEnvironment(simulator)
+        guard ProcessInfo.processInfo.environment["PULSE_SMOKE"] != nil ||
+              ProcessInfo.processInfo.arguments.contains("--pulse-smoke") else { return }
         let record: [String: Any] = [
             "phase": phase,
             "applicationState": UIApplication.shared.applicationState.rawValue,
@@ -167,6 +170,7 @@ final class DemoModel: ObservableObject {
                 try data.write(to: self.root.appendingPathComponent("smoke-status.json"), options: .atomic)
             } catch { DispatchQueue.main.async { self.status = "实验状态写入失败：\(error.localizedDescription)" } }
         }
+        #endif
     }
 
     func setPage(_ value: String) {

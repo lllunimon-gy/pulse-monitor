@@ -27,6 +27,6 @@ print("Archive exists:", path.exists())
 state = path.parent / "smoke-status.json"
 print("Experiment state:", state.read_text() if state.exists() else "missing")
 print("Observed event phases:", [item.get("phase") for item in last_events])
-print("Observed breadcrumbs:", [[crumb.get("message") for crumb in item.get("breadcrumbs", [])]
-                                for item in last_events[-5:]])
+print("Main sleep present:", any(crumb.get("message") == "main-sleep"
+                                 for item in last_events for crumb in item.get("breadcrumbs", [])))
 raise SystemExit("No recovered main-sleep event persisted within 90 seconds")

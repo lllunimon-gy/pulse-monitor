@@ -8,6 +8,20 @@ CI 在 macOS 上执行 Swift Package 单元/边界/实际 RunLoop 测试，运�
 同时覆盖可复现的运行基线和最新 SDK。自动卡顿实验在 scene 进入 active 后触发，
 在模拟器内核对原始事件，公开产物包含截图、实验状态与数字摘要。功能分支通过 PR 验证，避免 push/PR 重复启动模拟器。
 
+## 本机复现
+
+在装有 iPhone 模拟器运行时的 Mac 上，从仓库根目录执行。脚本创建一台专用模拟器，检查应用身份、图标、应用与包的隐私清单，依次完成普通启动、等待实验与上次会话复查，最后移除这台临时设备。输出放在本地 `artifacts/` 下。CI 使用托管机器上的预置模拟器。
+
+```sh
+swift test --enable-code-coverage
+python3 Tools/check_readme.py
+python3 -m unittest discover -s Tools -p 'test_*.py'
+xcodebuild -project Examples/PulseExample.xcodeproj -scheme PulseExample \
+  -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath DerivedData CODE_SIGNING_ALLOWED=NO build
+python3 Tools/simulator_smoke.py
+```
+
 ## 一次可追溯的运行
 
 [728df4b 的 PR 检查](https://github.com/lllunimon-gy/pulse-monitor/actions/runs/51911259678) 完成 39 项 Swift 测试、5 项 Python 回归工具测试与两套 SDK 构建。首次正常启动后结束进程，第二次启动触发 600 ms 主线程等待，检查恢复事件和原始轨迹。第三次启动按上一次会话筛选，独立复算计数、P95、最大值并检查 JSON 字段白名单。
