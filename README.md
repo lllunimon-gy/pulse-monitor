@@ -1,69 +1,59 @@
 # Pulse
 
-一个可解释、可复现的 iOS 稳定性与性能诊断实验室。
+[![CI](https://github.com/lllunimon-gy/pulse-monitor/actions/workflows/ci.yml/badge.svg?branch=feat%2Fdiagnostics-lab)](https://github.com/lllunimon-gy/pulse-monitor/actions/workflows/ci.yml)　**gy** · Swift 5.9+ / Objective-C · iOS 15+ / macOS 12+ · MIT
 
-从主 RunLoop 忙碌区间出发，把卡顿与业务轨迹、Span、CPU/内存趋势放到同一个现场，
-再用对照实验验证。系统诊断保留独立来源，代理指标不冒充根因。
+主线程计算和等待都能制造 600 ms 的停顿。把两次实验放到事件时间线里，哪一次消耗了 CPU，哪一次在等锁，哪些只能靠 Instruments 确认？
 
-作者 **gy** · MIT · iOS 15+ / macOS 12+ · Swift Package · Objective-C 探针 + Swift 诊断层
+<img src="Documentation/timeline.png" width="310" alt="Pulse 示例的 iOS 模拟器运行截图">
 
 ## 运行
 
-Mac 上运行：
+在 Mac 上克隆仓库，用 Xcode 打开 [示例工程](Examples/PulseExample.xcodeproj)，选择 iPhone 模拟器运行。示例直接依赖仓库根目录的 Swift Package。已有工程可以在 Xcode 的 Add Package Dependencies 中选择本地目录，勾选 `Pulse` 产品。要固定版本，可使用仓库 URL 和经过验证的提交号。
 
-    swift test --enable-code-coverage
-    python3 -m unittest discover -s Tools -p 'test_*.py' -v
+```sh
+git clone -b feat/diagnostics-lab https://github.com/lllunimon-gy/pulse-monitor.git
+cd pulse-monitor
+swift test
+open Examples/PulseExample.xcodeproj
+```
 
-Xcode 打开 Examples/PulseExample.xcodeproj，运行 PulseExample。
-示例提供“实验 / 事件 / 资源”三个页面，以及显式诊断包导出。
-真机性能对比请使用 Release，关闭调试器，并记录完整环境。
+示例在“实验、事件、资源”三个页面之间切换。先点主线程等待，再看事件的起止边界。切换“仅本次会话”、状态和最短时长，分享按钮会导出当前筛选结果的[数字摘要](Documentation/summary-example.json)。标签、设备信息、绝对时间和 MetricKit 原文保留在本机。
 
-## 能力
+## 接入
 
-| 模块 | 已实现 | 解释边界 |
+```swift
+import Pulse
+
+let breadcrumbs = BreadcrumbBuffer(capacity: 64)
+let recorder = EvidenceRecorder()
+let batch = EventBatch(capacity: 100)
+let monitor = HangMonitor(breadcrumbs: breadcrumbs, evidence: recorder) { event in
+    batch.record(event)
+}
+// 在主线程持有并启动 monitor，生命周期结束时调用 stop()
+monitor.start()
+breadcrumbs.record(category: "navigation", message: "open-detail")
+```
+
+[接入指南](Documentation/integration.md) 提供后台批量持久化、采集生命周期和版本变化。事件可能直接以 recovered 交付，同一 ID 应更新原记录。示例每秒刷新数值，系统诊断档案只在启动和内容变化时读取。
+
+## 如何解读一条记录
+
+| 想知道的事 | 先看哪里 | 还需要什么 |
 |---|---|---|
-| HangMonitor | 忙碌检测、已结束区间补发现、结束边界、取消、运行代次 | RunLoop 是响应性的代理指标 |
-| 有界交付 | 按 ID 合并、终态容量预留、丢弃/合并统计 | 不保证每个状态都有一次 callback |
-| 现场 | 会话/页面、冻结 Breadcrumb、父子 Span、signpost、资源趋势 | 时间重叠不代表因果 |
-| ResourceMonitor | 进程 CPU 差分、phys_footprint、热状态、窗口峰值/增长 | 低频采样可能漏过瞬时峰值 |
-| FrameMonitor | 页面窗口、动态刷新预算、长间隔、P95、超额时间比例 | DisplayLink cadence，不等于 GPU/hitchTimeRatio |
-| 生命周期 | 弱对象观察、内存警告、上次会话检查点 | 未完成会话的退出原因保持 unknown |
-| MetricKit | 有界接收、原始载荷、类型标记、摘要、内容去重 | 系统异步交付，不强行关联本地事件 |
-| 存储 | 批量 upsert、条数/字节/年龄限制、损坏保留、诊断包 | 不承诺断电或系统强杀前必定落盘 |
-| 实验与回归 | CPU/锁/图片/列表/内存/MainActor/背压对照，基准比较工具 | 真机性能结果需要实际采集 |
+| 忙了多久 | RunLoop 区间、事件状态和结束边界 | 有边界的恢复项才参与 P95。只有观测上界时查看原记录。 |
+| 忙在哪 | 页面、冻结轨迹、父子 Span 和 signpost | 与 [Apple 卡顿分析](https://developer.apple.com/documentation/xcode/understanding-hangs-in-your-app) 对照，重叠时间本身无法证明因果。 |
+| 是否伴随资源压力 | CPU 差分、物理内存、热状态、帧间隔、弱对象观察 | 低频采样可能漏峰值，DisplayLink 间隔不能代替 GPU 与 Hitch 数据。 |
+| 上次为何中断 | 会话检查点与内存警告 | 未显式结束的会话保留 unknown。另查 [MetricKit](https://developer.apple.com/documentation/metrickit) 和系统诊断。 |
+| 有哪些漏报 | 探针、投递、缓冲、Span 的丢弃计数 | 慢消费者会造成合并和丢弃。进程被结束时尚未落盘的记录可能丢失。 |
 
-## 最小接入
+## 动手顺序
 
-    let breadcrumbs = BreadcrumbBuffer(capacity: 64)
-    let monitor = HangMonitor(breadcrumbs: breadcrumbs) { event in
-        // 后台回调，按 event.id 更新。事件可能直接是 recovered。
-        print(event.id, event.phase, event.duration)
-    }
-    monitor.start() // 主线程；持有 monitor
-    breadcrumbs.record(category: "navigation", message: "open-detail")
+1. 运行主线程 CPU 计算与 sleep，记录事件时长和 CPU 差分，随后用 Time Profiler 对照。
+2. 试锁等待、MainActor 短任务、图片解码和列表更新。每次只切一个开关。
+3. 触发慢消费者，观察 2 个投递槽位下的合并和丢弃。切到后台再回来，查看取消状态。
+4. 结束并重开示例，核对本次与历史会话。对比摘要和详情，解释为什么有些时长没进入 P95。
 
-完整证据通过 EvidenceRecorder 注入；资源监控独立 start/stop。
-详见 [接入和迁移](Documentation/integration.md)。
+实验会故意造成短暂卡顿。详细现场请使用静态、非敏感标签。采样可能受嵌套 RunLoop、调试器暂停和调度饥饿影响。这里没有通用崩溃捕获、任意线程取栈或自动上传。
 
-## 实验路径
-
-1. 主线程计算与 sleep：比较相同卡顿时间下的资源表现。
-2. 锁等待与异步完成：理解检测证据和锁归因的区别。
-3. 图片/列表：切换优化版本，观察调度与更新频率的变化。
-4. 模型保留/释放：看窗口趋势，验证弱观察不会持有对象。
-5. 慢消费者：验证队列上限、合并和丢弃计数。
-6. 前后台切换：确认暂停时间没有被合成卡顿。
-
-每次实验包含操作、观测信号和 Instruments 对照，见 [实验协议](Documentation/experiments.md)。
-示例会有意制造短暂卡顿，UI 在主线程恢复后才刷新。
-
-## 验证与限制
-
-CI 执行 macOS 测试、Python 工具测试、iOS Simulator 构建、启动和事件持久化检查，
-保存示例截图。当前没有伪造的真机 CPU/能耗数字；设备验证状态见 [验证范围](Documentation/validation.md)。
-
-不捕获 Crash、任意线程调用栈，不自动上传，不推断 OOM。嵌套 RunLoop、调试器暂停、
-自定义 mode 和调度饥饿仍可能影响检测。用户标签必须脱敏。
-停止后已出队的 handler 仍可能完成；所有磁盘操作应放在后台。
-
-[设计与线程](Documentation/design.md) · [路线图](Documentation/roadmap.md) · [变更](CHANGELOG.md)
+[设计](Documentation/design.md) · [动手实验](Documentation/experiments.md) · [验证记录](Documentation/validation.md) · [变更记录](CHANGELOG.md) · [参与开发](CONTRIBUTING.md)

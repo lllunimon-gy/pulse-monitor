@@ -83,3 +83,17 @@ MetricKitArchive 按类型和规范化 JSON 的 SHA-256 去重，默认 10 条/4
 - 有结束边界时 duration 使用区间结束；旧档案仍按上界理解。
 - MetricKitRecorder 的 receive 现在在私有后台队列；更新 UI 需切主线程。
 - 档案读取保留旧格式，新字段均可缺省；新版本新增字节预算，超预算会抛错。
+
+## 0.3 查询与分享
+
+```swift
+let query = EventQuery(sessionID: recorder.sessionID, phase: .recovered, minimumDuration: 0.25)
+let events = try archive.load()
+let rows = query.matching(events)
+let summary = EventSummary(events: rows)
+try summary.write(to: summaryURL)
+```
+
+在后台队列读取档案。已有 UI 列表时直接用同一份 events 构造摘要即可。没有有效结束边界时，分位数和最大值为 nil。会话筛选会排除缺少会话标识的旧记录。`MetricKitRecorder(archive:onStored:onError:)` 只在新内容保存成功后通知，重复载荷不会触发刷新。
+
+`DiagnosticBundle` 继续供本地归档。分享使用 `EventSummary`，不包含会话 ID、原始 uptime、标签、轨迹、设备或系统原文。`35F9.1` 对应应用内事件间隔的计算。不要把原始系统启动时间发出设备。清单随 Swift Package 资源打包。分发前根据实际集成方式复核 [Apple 的用途说明](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitypereasons)。示例没有上传逻辑。

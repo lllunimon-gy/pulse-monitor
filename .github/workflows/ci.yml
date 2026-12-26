@@ -23,6 +23,8 @@ jobs:
           xcodebuild -version
       - name: Unit and boundary tests
         run: swift test --enable-code-coverage
+      - name: Compile README examples as external package clients
+        run: python3 Tools/check_readme.py
       - name: Regression tooling tests
         run: python3 -m unittest discover -s Tools -p 'test_*.py' -v
       - name: Build runnable example for iOS Simulator

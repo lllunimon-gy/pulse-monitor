@@ -115,3 +115,25 @@ final class EventReportTests: XCTestCase {
         XCTAssertEqual(try smaller.load().map(\.id), [records[2].id])
     }
 }
+
+extension EventReportTests {
+    func testOversizedSupersededUpdateStillPreservesOriginalArchive() throws {
+        let original = event()
+        let archive = EventArchive(url: url, limit: 1, maxBytes: 4096)
+        try archive.append(original)
+        let old = try Data(contentsOf: url)
+        let crumb = Breadcrumb(uptime: 1, category: "ok", message: String(repeating: "x", count: 5000))
+        let tooLarge = HangEvent(id: original.id, phase: .detected, startedAtUptime: 1, observedAtUptime: 3,
+                                duration: 2, endedAtUptime: nil, breadcrumbs: [crumb], evidence: nil, durationBasis: nil)
+        XCTAssertThrowsError(try archive.append(contentsOf: [tooLarge, event()]))
+        XCTAssertEqual(try Data(contentsOf: url), old)
+    }
+
+    func testUnmeasuredSummaryOmitsTimeFields() throws {
+        let empty = try JSONEncoder().encode(EventSummary(events: []))
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: empty) as? [String: Int])
+        XCTAssertEqual(fields["totalCount"], 0)
+        XCTAssertNil(fields["p95Milliseconds"])
+        XCTAssertNil(fields["maximumMilliseconds"])
+    }
+}

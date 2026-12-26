@@ -1,0 +1,11 @@
+{
+  "cancelledCount" : 0,
+  "detectedCount" : 0,
+  "maximumMilliseconds" : 608.7388749999718,
+  "measuredCount" : 3,
+  "p95Milliseconds" : 608.7388749999718,
+  "recoveredCount" : 3,
+  "schemaVersion" : 1,
+  "totalCount" : 3,
+  "unmeasuredRecoveryCount" : 0
+}

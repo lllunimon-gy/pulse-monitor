@@ -6,7 +6,13 @@ CI 在 macOS 上执行 Swift Package 单元/边界/实际 RunLoop 测试，运�
 
 运行检查固定在 macOS 15 / Xcode 16.4；另一任务在 macos-latest 编译包与 Release 示例，
 同时覆盖可复现的运行基线和最新 SDK。自动卡顿实验在 scene 进入 active 后触发，
-失败时也保留截图及示例事件档案。功能分支通过 PR 验证，避免 push/PR 重复启动模拟器。
+在模拟器内核对原始事件，公开产物包含截图、实验状态与数字摘要。功能分支通过 PR 验证，避免 push/PR 重复启动模拟器。
+
+## 一次可追溯的运行
+
+[728df4b 的 PR 检查](https://github.com/lllunimon-gy/pulse-monitor/actions/runs/51911259678) 完成 39 项 Swift 测试、5 项 Python 回归工具测试与两套 SDK 构建。首次正常启动后结束进程，第二次启动触发 600 ms 主线程等待，检查恢复事件和原始轨迹。第三次启动按上一次会话筛选，独立复算计数、P95、最大值并检查 JSON 字段白名单。
+
+当次[摘要](summary-example.json)包含 3 条符合条件的恢复事件，最长约 608.74 ms。模拟器自身亦可能产生其他卡顿，不能把所有记录归因于 sleep。测试要求至少一条带 main-sleep 轨迹的恢复事件，不固定事件总数，也不把这个小样本当作业务 P95。
 
 ## 自动化覆盖
 

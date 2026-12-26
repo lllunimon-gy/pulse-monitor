@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- 按会话、事件阶段和时长筛选，按 ID 保留恢复边界，独立统计缺失边界的记录。
+- 分享改为 EventSummary 字段白名单，DiagnosticBundle 继续供本地使用。
+- 减少限额归档的重复编码，写盘期间允许记录新事件。取消每秒轮询 MetricKit 原始档案。
+- 在额外一次模拟器重启后核对上一会话的真实恢复事件和统计结果。
+
 ## 0.2.0
 
 - RunLoop probe retains 64 qualifying completed intervals and reports observed end boundaries.

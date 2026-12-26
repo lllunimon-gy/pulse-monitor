@@ -39,37 +39,40 @@ public final class EventArchive {
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
+        let old = try read()
+        // Keep only indices while merging. A large batch must not build a second, unbounded
+        // copy of every encoded record just to retain a small suffix.
         var positions: [UUID: Int] = [:]
-        var events: [HangEvent] = []
-        var encoded: [Int: Data] = [:]
-        for event in try read() {
-            if let i = positions[event.id] {
-                if events[i].accepts(event) { events[i] = event }
-            } else {
-                positions[event.id] = events.count
-                events.append(event)
-            }
+        var sources: [Int] = []
+        func event(_ index: Int) -> HangEvent {
+            index < old.count ? old[index] : updates[index - old.count]
         }
-        for event in updates {
-            let row = try encoder.encode(event)
-            guard maxBytes >= 2, row.count <= maxBytes - 2 else { throw ArchiveError.recordTooLarge }
-            if let i = positions[event.id] {
-                if events[i].accepts(event) {
-                    events[i] = event
-                    encoded[i] = row
-                }
+        for i in 0..<(old.count + updates.count) {
+            let candidate = event(i)
+            if let position = positions[candidate.id] {
+                if event(sources[position]).accepts(candidate) { sources[position] = i }
             } else {
-                let i = events.count
-                positions[event.id] = i
-                events.append(event)
-                encoded[i] = row
+                positions[candidate.id] = sources.count
+                sources.append(i)
             }
         }
         var output = JSONArraySuffix(maxBytes: maxBytes)
-        for i in events.indices.reversed() {
-            if let date = events[i].evidence?.context.capturedAt, now.timeIntervalSince(date) > maxAge { continue }
-            let bytes = try encoded[i] ?? encoder.encode(events[i])
+        var checked = Set<Int>()
+        for i in sources.reversed() {
+            let item = event(i)
+            if let date = item.evidence?.context.capturedAt, now.timeIntervalSince(date) > maxAge { continue }
+            let bytes = try encoder.encode(item)
+            if i >= old.count {
+                guard maxBytes >= 2 && bytes.count <= maxBytes - 2 else { throw ArchiveError.recordTooLarge }
+                checked.insert(i - old.count)
+            }
             guard output.prepend(bytes), output.count < limit else { break }
+        }
+        // Even a superseded or expired input must fail the whole batch if it cannot be stored alone.
+        for i in updates.indices where !checked.contains(i) {
+            guard maxBytes >= 2, try encoder.encode(updates[i]).count <= maxBytes - 2 else {
+                throw ArchiveError.recordTooLarge
+            }
         }
         try atomicWrite(output.data(), to: url)
     }
